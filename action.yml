@@ -1,0 +1,211 @@
+name: 'Setup NPL'
+author: 'NPL contributors'
+description: 'Install and configure the NPL programming language toolchain via nplup.'
+
+branding:
+  icon: 'terminal'
+  color: 'orange'
+
+inputs:
+  version:
+    description: >-
+      NPL toolchain selector for nplup: 'master' (default), 'tag/<name>',
+      'branch/<name>', or a bare version tag such as 'v0.1.0'.
+    required: false
+    default: 'master'
+  npl-home:
+    description: 'Custom NPL_HOME directory (defaults to ~/.npl).'
+    required: false
+    default: ''
+  repository:
+    description: 'Custom Git repository URL for NPL (NPLUP_REPOSITORY).'
+    required: false
+    default: 'https://github.com/kimmywork/npl.git'
+  nplup-url:
+    description: 'Custom download URL for the nplup script (NPLUP_URL).'
+    required: false
+    default: 'https://raw.githubusercontent.com/kimmywork/npl/master/tools/nplup'
+  install-deps:
+    description: >-
+      Automatically install missing host build dependencies (cmake, ninja, git,
+      curl, C compiler) on Linux and macOS runners.
+    required: false
+    default: 'true'
+  cache:
+    description: 'Cache the built NPL toolchain using GitHub Actions cache.'
+    required: false
+    default: 'true'
+
+outputs:
+  npl-home:
+    description: 'Resolved NPL_HOME directory.'
+    value: ${{ steps.resolve.outputs.npl-home }}
+  toolchain-path:
+    description: 'Path to the active NPL toolchain.'
+    value: ${{ steps.setup.outputs.toolchain-path }}
+  npl-version:
+    description: 'Output of `npl --version`.'
+    value: ${{ steps.setup.outputs.npl-version }}
+  cache-hit:
+    description: 'Whether the NPL toolchain was restored from cache.'
+    value: ${{ steps.cache.outputs.cache-hit || 'false' }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install host build dependencies
+      if: inputs.install-deps == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        os="$(uname -s)"
+        if [ "$os" = "Linux" ]; then
+          missing=()
+          if ! command -v cc >/dev/null 2>&1 && ! command -v gcc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1; then
+            missing+=(gcc)
+          fi
+          command -v cmake >/dev/null 2>&1 || missing+=(cmake)
+          command -v ninja >/dev/null 2>&1 || missing+=(ninja-build)
+          command -v git >/dev/null 2>&1 || missing+=(git)
+          if ! command -v curl >/dev/null 2>&1; then
+            missing+=(curl ca-certificates)
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Installing missing dependencies: ${missing[*]}"
+            if command -v apt-get >/dev/null 2>&1; then
+              SUDO=""
+              if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+                SUDO="sudo"
+              fi
+              $SUDO apt-get update -qq
+              $SUDO apt-get install -y --no-install-recommends "${missing[@]}"
+            else
+              echo "::error::Missing required tools (${missing[*]}) and apt-get is unavailable. Install them manually or set install-deps: false."
+              exit 1
+            fi
+          fi
+        elif [ "$os" = "Darwin" ]; then
+          missing=()
+          command -v cmake >/dev/null 2>&1 || missing+=(cmake)
+          command -v ninja >/dev/null 2>&1 || missing+=(ninja)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Installing missing dependencies: ${missing[*]}"
+            if command -v brew >/dev/null 2>&1; then
+              brew install "${missing[@]}"
+            else
+              echo "::error::Missing required tools (${missing[*]}) and Homebrew is unavailable."
+              exit 1
+            fi
+          fi
+        fi
+
+    - name: Resolve NPL version and commit
+      id: resolve
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_NPL_HOME: ${{ inputs.npl-home }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+      run: |
+        set -euo pipefail
+        raw="${INPUT_VERSION#"${INPUT_VERSION%%[![:space:]]*}"}"
+        raw="${raw%"${raw##*[![:space:]]}"}"
+
+        if [ -z "$raw" ] || [ "$raw" = "master" ] || [ "$raw" = "latest" ]; then
+          selector="master"
+          git_ref="refs/heads/master"
+        elif [[ "$raw" == branch/* ]]; then
+          selector="$raw"
+          git_ref="refs/heads/${raw#branch/}"
+        elif [[ "$raw" == tag/* ]]; then
+          selector="$raw"
+          git_ref="refs/tags/${raw#tag/}"
+        elif [[ "$raw" =~ ^v[0-9] ]]; then
+          selector="tag/${raw}"
+          git_ref="refs/tags/${raw}"
+        else
+          echo "::error::Invalid version selector '${raw}'. Use 'master', 'tag/<name>', 'branch/<name>', or a version tag like 'v0.1.0'."
+          exit 1
+        fi
+
+        npl_home="${INPUT_NPL_HOME:-$HOME/.npl}"
+
+        ls_out="$(git ls-remote "$INPUT_REPOSITORY" "$git_ref" "${git_ref}^{}")"
+        commit="$(printf '%s\n' "$ls_out" | awk -v ref="${git_ref}^{}" '$2 == ref { print $1; exit }')"
+        if [ -z "$commit" ]; then
+          commit="$(printf '%s\n' "$ls_out" | awk -v ref="$git_ref" '$2 == ref { print $1; exit }')"
+        fi
+        if [ -z "$commit" ]; then
+          echo "::error::Could not resolve '${git_ref}' in ${INPUT_REPOSITORY}"
+          exit 1
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          selector_hash="$(printf '%s|%s' "$selector" "$INPUT_REPOSITORY" | sha256sum | awk '{print substr($1,1,16)}')"
+        else
+          selector_hash="$(printf '%s|%s' "$selector" "$INPUT_REPOSITORY" | shasum -a 256 | awk '{print substr($1,1,16)}')"
+        fi
+
+        echo "Resolved selector=${selector} (${git_ref}) -> ${commit}"
+        {
+          echo "selector=${selector}"
+          echo "commit=${commit}"
+          echo "selector-hash=${selector_hash}"
+          echo "npl-home=${npl_home}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Cache NPL toolchain
+      id: cache
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ steps.resolve.outputs.npl-home }}/dist
+          ${{ steps.resolve.outputs.npl-home }}/bin
+        key: npl-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.selector-hash }}-${{ steps.resolve.outputs.commit }}
+
+    - name: Install and activate NPL toolchain
+      id: setup
+      shell: bash
+      env:
+        NPL_HOME: ${{ steps.resolve.outputs.npl-home }}
+        NPLUP_REPOSITORY: ${{ inputs.repository }}
+        NPLUP_URL: ${{ inputs.nplup-url }}
+        NPL_SELECTOR: ${{ steps.resolve.outputs.selector }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit || 'false' }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$NPL_HOME/bin"
+        nplup_bin="$NPL_HOME/bin/nplup"
+
+        if [ ! -x "$nplup_bin" ] || [ "$CACHE_HIT" != "true" ]; then
+          tmp="$(mktemp "${TMPDIR:-/tmp}/nplup.XXXXXX")"
+          trap 'rm -f "$tmp"' EXIT
+          curl --fail --location --silent --show-error --retry 3 "$NPLUP_URL" -o "$tmp"
+          chmod 755 "$tmp"
+          mv "$tmp" "$nplup_bin"
+          trap - EXIT
+        fi
+
+        if [ "$CACHE_HIT" = "true" ] && [ -x "$NPL_HOME/dist/current/bin/npl" ]; then
+          echo "Restored NPL toolchain from cache for ${NPL_SELECTOR}."
+          cmake -P "$nplup_bin" use "$NPL_SELECTOR"
+        else
+          cmake -P "$nplup_bin" install "$NPL_SELECTOR"
+          cmake -P "$nplup_bin" use "$NPL_SELECTOR"
+        fi
+
+        toolchain_path="$(cmake -P "$nplup_bin" show 2>&1 | tr -d '\r' | tail -n 1)"
+        npl_version="$("$NPL_HOME/dist/current/bin/npl" --version 2>&1 | tr -d '\r' | head -n 1)"
+
+        echo "NPL_HOME=${NPL_HOME}" >> "$GITHUB_ENV"
+        echo "${NPL_HOME}/dist/current/bin" >> "$GITHUB_PATH"
+        echo "${NPL_HOME}/bin" >> "$GITHUB_PATH"
+
+        echo "toolchain-path=${toolchain_path}" >> "$GITHUB_OUTPUT"
+        echo "npl-version=${npl_version}" >> "$GITHUB_OUTPUT"
+
+        echo "Active toolchain: ${toolchain_path}"
+        echo "${npl_version}"
+        "$NPL_HOME/dist/current/bin/nplc" --version
+        "$NPL_HOME/dist/current/bin/npli" --version
