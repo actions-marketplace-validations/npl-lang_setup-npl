@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-action:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+      - run: |
+          nplup doctor
+          nplup show
+          npl --version
+          nplc --version
+          npli --version
+      - run: |
+          printf '(import (scheme base) (scheme write)) (display "Hello NPL") (newline)\n' > hello.scm
+          npli hello.scm
+          nplc hello.scm -o hello
+          ./hello
