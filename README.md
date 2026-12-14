@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: npl-lang/action@v1
+      - uses: npl-lang/setup-npl@v1
       - run: npl --locked test
 ```
 
@@ -27,7 +27,7 @@ jobs:
 Use the `version` input to pass an `nplup` selector (`master`, `tag/<name>`, `branch/<name>`, or a bare version tag like `v0.1.0`):
 
 ```yaml
-- uses: npl-lang/action@v1
+- uses: npl-lang/setup-npl@v1
   with:
     version: tag/v0.1.0 # or simply 'v0.1.0' or 'branch/my-feature'
 ```
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: npl-lang/action@v1
+      - uses: npl-lang/setup-npl@v1
         with:
           version: master
       - run: npl --locked test
